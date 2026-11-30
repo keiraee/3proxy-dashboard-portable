@@ -2,7 +2,7 @@
 # 安装 3proxy 本体：优先下载预编译静态二进制（免编译，适合 512M 小机器）
 # 下载失败或非 amd64/arm64 架构时自动回退源码编译
 # 用法： sudo bash install/install-3proxy.sh
-# 环境变量： SOCKS_PORT=1234 可覆盖默认端口
+# 环境变量： SOCKS_PORT=1234 / HTTP_PORT=3128 可覆盖默认端口
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -15,6 +15,7 @@ LOG_DIR="/var/log/3proxy"
 SERVICE_SRC="$SCRIPT_DIR/3proxy.service"
 SERVICE_DST="/etc/systemd/system/3proxy.service"
 SOCKS_PORT="${SOCKS_PORT:-1234}"
+HTTP_PORT="${HTTP_PORT:-3128}"
 # 3proxy 官方 releases 只发源码；预编译二进制由本仓库 bin/ 提供
 REPO_RAW="${REPO_RAW:-https://raw.githubusercontent.com/keiraee/3proxy-dashboard-portable/main}"
 VER3PROXY="0.9.4"
@@ -94,12 +95,21 @@ if [[ ! -x "$BIN_DIR/3proxy" ]]; then
   exit 1
 fi
 
+port_busy() { # port_busy <端口>：是否已被监听占用
+  ss -tln 2>/dev/null | grep -q ":$1 "
+}
+
 if [[ ! -f "$CFG_FILE" ]]; then
   systemctl stop 3proxy 2>/dev/null || true
   # SOCKS 端口冲突自动让位（服务器上已有其他项目占用时顺延）
-  while ss -tln 2>/dev/null | grep -q ":${SOCKS_PORT} "; do
+  while port_busy "$SOCKS_PORT"; do
     echo "端口 ${SOCKS_PORT} 已被占用，顺延..."
     SOCKS_PORT=$((SOCKS_PORT + 1))
+  done
+  # HTTP 代理端口同理；顺延时也要避开已占用的 SOCKS 端口
+  while [[ "$HTTP_PORT" == "$SOCKS_PORT" ]] || port_busy "$HTTP_PORT"; do
+    echo "端口 ${HTTP_PORT} 已被占用，顺延..."
+    HTTP_PORT=$((HTTP_PORT + 1))
   done
   # 初始用户：3proxy 的 auth strong 必须有 users 行才能完成认证（否则所有连接被拒绝）
   echo "提示：3proxy 配置必须包含用户行（users），否则代理无法认证任何连接，"
@@ -124,15 +134,38 @@ auth strong
 users ${SOCKS_USER}:CL:${SOCKS_PASS}
 
 socks -p${SOCKS_PORT}
+proxy -p${HTTP_PORT}
 
 flush
 EOF
   chmod 600 "$CFG_FILE"
   NEW_USER=1
-  echo "已生成配置 $CFG_FILE"
+  echo "已生成配置 $CFG_FILE（SOCKS5 ${SOCKS_PORT} / HTTP ${HTTP_PORT}）"
 else
   NEW_USER=0
   echo "保留已有 $CFG_FILE"
+  # 老版本配置没有 proxy 行：升级时补上，否则面板里 HTTP 代理按钮不出现。
+  # 幂等 —— 已经有（未被注释的）proxy 行就原样不动，尊重用户手改的端口。
+  if ! grep -qE '^[[:space:]]*proxy[[:space:]]+-p[0-9]+' "$CFG_FILE"; then
+    EXIST_SOCKS="$(grep -oE '^[[:space:]]*socks[[:space:]]+-p[0-9]+' "$CFG_FILE" \
+      | head -n 1 | grep -oE '[0-9]+$' || true)"
+    while port_busy "$HTTP_PORT" || [[ -n "$EXIST_SOCKS" && "$HTTP_PORT" == "$EXIST_SOCKS" ]]; do
+      echo "HTTP 端口 ${HTTP_PORT} 已被占用，顺延..."
+      HTTP_PORT=$((HTTP_PORT + 1))
+    done
+    cp "$CFG_FILE" "$CFG_FILE.bak.$(date +%s)"
+    # 插在 sockets 行之后，保持「users → 服务 → flush」的顺序
+    if grep -qE '^[[:space:]]*socks[[:space:]]+-p' "$CFG_FILE"; then
+      awk -v line="proxy -p${HTTP_PORT}" '
+        { print }
+        !done && /^[[:space:]]*socks[[:space:]]+-p/ { print line; done=1 }
+      ' "$CFG_FILE" >"$CFG_FILE.new" && mv "$CFG_FILE.new" "$CFG_FILE"
+    else
+      printf '\nproxy -p%s\n' "$HTTP_PORT" >>"$CFG_FILE"
+    fi
+    chmod 600 "$CFG_FILE"
+    echo "已为老配置补上 HTTP 代理端口 ${HTTP_PORT}（原配置备份为 $CFG_FILE.bak.*）"
+  fi
 fi
 
 cp "$SERVICE_SRC" "$SERVICE_DST"

@@ -187,6 +187,31 @@ class TestSocksPort(AppTestCase):
             "# socks -p9999\nsocks -p1080\n", encoding="utf-8")
         self.assertEqual("1080", self.mod.socks_port())
 
+    def test_http_port_parsed_from_proxy_line(self):
+        """HTTP 代理端口来自 proxy -p<端口>，与 socks 行互不干扰。"""
+        self.mod.PROXY_CONFIG.write_text(
+            "users u:CL:p\nsocks -p1080\nproxy -p3128\n", encoding="utf-8")
+        self.assertEqual("1080", self.mod.socks_port())
+        self.assertEqual("3128", self.mod.http_proxy_port())
+
+    def test_http_port_absent_on_legacy_config(self):
+        """老配置（没有 proxy 行）返回 None —— 面板据此隐藏 HTTP 连接，而不是瞎猜端口。"""
+        self.mod.PROXY_CONFIG.write_text(
+            "users u:CL:p\nsocks -p1080\n", encoding="utf-8")
+        self.assertIsNone(self.mod.http_proxy_port())
+        self.assertEqual("SOCKS5 代理", self.mod.proxy_badge())
+
+    def test_commented_proxy_line_is_ignored(self):
+        """注释掉的 proxy 行同样不能算数（否则会复制出连不上的 HTTP 地址）。"""
+        self.mod.PROXY_CONFIG.write_text(
+            "# proxy -p9999\nsocks -p1080\n", encoding="utf-8")
+        self.assertIsNone(self.mod.http_proxy_port())
+
+    def test_proxy_badge_mentions_both_protocols(self):
+        self.mod.PROXY_CONFIG.write_text(
+            "socks -p1080\nproxy -p3128\n", encoding="utf-8")
+        self.assertEqual("SOCKS5 + HTTP 代理", self.mod.proxy_badge())
+
 
 class TestPagesSmoke(AppTestCase):
     def test_pages_render(self):
@@ -214,6 +239,32 @@ class TestPagesSmoke(AppTestCase):
         body = client.get("/users/alice/proxy",
                           headers=dict(self.auth, Host="127.0.0.1:18080")).data.decode()
         self.assertEqual("socks5://alice:pw@127.0.0.1:1234", body)
+
+    def test_http_proxy_url_and_missing_line(self):
+        """?scheme=http 取 HTTP 连接串；配置里没有 proxy 行时必须 404，不能给出假地址。"""
+        self.seed_user_and_traffic()
+        client = self.mod.app.test_client()
+
+        self.mod.PROXY_CONFIG.write_text(
+            "users alice:CL:pw\nsocks -p1234\nproxy -p3128\n", encoding="utf-8")
+        body = client.get("/users/alice/proxy?scheme=http",
+                          headers=dict(self.auth, Host="panel.example.com")).data.decode()
+        self.assertEqual("http://alice:pw@panel.example.com:3128", body)
+
+        body = client.get("/users/alice/proxy?scheme=http",
+                          headers=dict(self.auth, Host="[::1]:18080")).data.decode()
+        self.assertEqual("http://alice:pw@[::1]:3128", body)
+
+        # 默认仍是 socks5，老调用方不受影响
+        body = client.get("/users/alice/proxy",
+                          headers=dict(self.auth, Host="panel.example.com")).data.decode()
+        self.assertEqual("socks5://alice:pw@panel.example.com:1234", body)
+
+        self.mod.PROXY_CONFIG.write_text("socks -p1234\n", encoding="utf-8")
+        self.assertEqual(404, client.get("/users/alice/proxy?scheme=http",
+                                        headers=self.auth).status_code)
+        self.assertEqual(400, client.get("/users/alice/proxy?scheme=ftp",
+                                        headers=self.auth).status_code)
 
     def test_copy_password_and_copy_ip(self):
         """复制密码走 GET 接口取明文（密码不渲染进页面）；复制 IP 按 Host 头取主机名。"""

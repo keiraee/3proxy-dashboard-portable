@@ -273,10 +273,12 @@ function fallbackCopy(text,msg){
   try{document.execCommand("copy");toast(msg||"已复制");}catch(e){toast("复制失败");}
   document.body.removeChild(ta);
 }
-function copyProxy(name){
-  fetch("/users/"+encodeURIComponent(name)+"/proxy",{credentials:"same-origin"})
+function copyProxy(name,scheme){
+  scheme=scheme||"socks5";
+  var url="/users/"+encodeURIComponent(name)+"/proxy"+(scheme==="http"?"?scheme=http":"");
+  fetch(url,{credentials:"same-origin"})
     .then(function(r){if(!r.ok)throw new Error("bad");return r.text();})
-    .then(function(t){copyText(t,"已复制代理连接");})
+    .then(function(t){copyText(t,scheme==="http"?"已复制 HTTP 代理连接":"已复制 SOCKS5 代理连接");})
     .catch(function(){toast("获取代理连接失败");});
 }
 function copyPassword(name){
@@ -326,7 +328,7 @@ HEADER = """
     <a class="brand" href="{{ url_for('index') }}">3proxy Panel</a>
   </div>
   <div class="nav-right">
-    <div class="nav-status">SOCKS5 代理 · 时区 {{ timezone }}</div>
+    <div class="nav-status">{{ proxy_badge }} · 时区 {{ timezone }}</div>
     <button id="themeBtn" class="icon-btn" type="button" aria-label="切换主题" title="主题" onclick="toggleTheme()">
       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-moon"/></svg>
     </button>
@@ -926,7 +928,7 @@ def index():
     <div class="section-h">
         <div>
             <h2><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-users"/></svg>用户列表</h2>
-            <p class="hint">在线状态根据最近 3 分钟内的连接活动判断；点击用户名查看流量分析。</p>
+            <p class="hint">在线状态根据最近 3 分钟内的连接活动判断；点击用户名查看流量分析。当前端口：SOCKS5 {{ socks_port_value }}{% if http_port %} · HTTP {{ http_port }}{% endif %}</p>
         </div>
         <div class="ops-bar">
             <button class="btn" type="button" data-ip="{{ proxy_host|e }}" onclick="copyText(this.dataset.ip,'已复制 IP')">复制 IP</button>
@@ -985,7 +987,10 @@ def index():
                             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                             <button type="submit">{{ "启用" if not row.enabled else "禁用" }}用户</button>
                         </form>
-                        <button type="button" data-username="{{ row.username|e }}" onclick="copyProxy(this.dataset.username)">复制代理连接</button>
+                        <button type="button" data-username="{{ row.username|e }}" onclick="copyProxy(this.dataset.username,'socks5')">复制 SOCKS5 连接</button>
+                        {% if http_port %}
+                        <button type="button" data-username="{{ row.username|e }}" onclick="copyProxy(this.dataset.username,'http')">复制 HTTP 连接</button>
+                        {% endif %}
                         <div class="sep"></div>
                         <form method="post" action="{{ url_for('delete_user', username=row.username) }}"
                               data-username="{{ row.username|e }}" onsubmit="return confirm('确定永久删除用户 '+this.dataset.username+'？\\n该用户的流量统计会保留，但账号将从 3proxy 移除。')">
@@ -1237,15 +1242,49 @@ def delete_user(username):
     return redirect_back()
 
 
-def socks_port():
+def _proxy_ports():
+    """从 3proxy 配置解析 (SOCKS5 端口, HTTP 端口)。HTTP 端口为 None 表示老配置没开。
+
+    行首锚定跳过 # 注释行，否则注释掉的旧端口会被当成实际端口。
+    """
     try:
         text = PROXY_CONFIG.read_text(encoding="utf-8", errors="ignore")
     except OSError:
-        return "1234"
+        return "1234", None
 
-    # 行首锚定跳过 # 注释行，否则注释掉的旧端口会被当成实际端口
-    match = re.search(r"^\s*socks\s+-p(\d+)", text, re.MULTILINE)
-    return match.group(1) if match else "1234"
+    socks = re.search(r"^\s*socks\s+-p(\d+)", text, re.MULTILINE)
+    http = re.search(r"^\s*proxy\s+-p(\d+)", text, re.MULTILINE)
+    return (socks.group(1) if socks else "1234",
+            http.group(1) if http else None)
+
+
+def socks_port():
+    return _proxy_ports()[0]
+
+
+def http_proxy_port():
+    """HTTP(S) 代理端口：对应配置里的 proxy -p<端口>。
+
+    配置里没有 proxy 行（老版本安装、未升级）时返回 None —— 面板据此隐藏
+    HTTP 连接串，避免复制出一个根本连不上的地址。
+    """
+    return _proxy_ports()[1]
+
+
+def proxy_badge():
+    """顶栏文案：装了 HTTP 代理就同时标出两种协议，老配置只标 SOCKS5。"""
+    return "SOCKS5 + HTTP 代理" if _proxy_ports()[1] else "SOCKS5 代理"
+
+
+@app.context_processor
+def inject_proxy_ports():
+    # HEADER 在三个页面里共用，端口信息统一从这里注入，避免逐个 render 传参漏掉
+    socks, http = _proxy_ports()
+    return {
+        "proxy_badge": "SOCKS5 + HTTP 代理" if http else "SOCKS5 代理",
+        "http_port": http,
+        "socks_port_value": socks,
+    }
 
 
 ACTIVITY_LOG = APP_DIR / "activity.log"
@@ -1307,7 +1346,12 @@ def tail_log(path, lines=200):
 @app.route("/users/<username>/proxy")
 @login_required
 def user_proxy(username):
-    # 一键复制用：返回 socks5://user:pass@host:port 连接串
+    # 一键复制用：返回 socks5://user:pass@host:port 或 http://user:pass@host:port
+    # ?scheme=http 取 HTTP(S) 代理连接串；配置里没有 proxy 行时 404（不返回连不上的地址）
+    scheme = (request.args.get("scheme") or "socks5").lower()
+    if scheme not in ("socks5", "http"):
+        abort(400)
+
     with db_connection() as conn:
         user = conn.execute(
             "SELECT * FROM users WHERE username = ?",
@@ -1317,12 +1361,19 @@ def user_proxy(username):
     if not user:
         abort(404)
 
+    if scheme == "http":
+        port = http_proxy_port()
+        if not port:
+            abort(404)
+    else:
+        port = socks_port()
+
     auth = quote(username, safe="") + ":" + quote(user["password"], safe="")
     # 用 urlparse 取主机名:直接 split(":") 在 IPv6 字面量(如 [::1]:18080)下会得到 "["
     host = urlparse("//" + request.host).hostname or request.host
     if ":" in host:
         host = f"[{host}]"  # IPv6 字面量在 URL 里必须带方括号
-    return f"socks5://{auth}@{host}:{socks_port()}"
+    return f"{scheme}://{auth}@{host}:{port}"
 
 
 @app.route("/users/<username>/password", methods=["GET"])
@@ -2186,7 +2237,10 @@ def user_detail(username):
     </div>
     <div class="form-body">
         <div class="ops" style="justify-content:flex-start;margin-bottom:16px">
-            <button class="btn" type="button" data-username="{{ username|e }}" onclick="copyProxy(this.dataset.username)">复制代理连接</button>
+            <button class="btn" type="button" data-username="{{ username|e }}" onclick="copyProxy(this.dataset.username,'socks5')">复制 SOCKS5 连接</button>
+            {% if http_port %}
+            <button class="btn" type="button" data-username="{{ username|e }}" onclick="copyProxy(this.dataset.username,'http')">复制 HTTP 连接</button>
+            {% endif %}
             <button class="btn" type="button" onclick="location.href='{{ url_for('export_user_csv', username=username) }}'">导出 CSV</button>
             <form method="post" action="{{ url_for('toggle_user', username=username) }}" style="display:inline">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

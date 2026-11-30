@@ -15,5 +15,7 @@ auth strong
 users demo:CL:CHANGE_ME
 
 socks -p1234
+# HTTP/HTTPS 代理（CONNECT 隧道），与上面的 SOCKS5 共用同一批用户
+proxy -p3128
 
 flush

@@ -7,13 +7,14 @@
 ![Platform](https://img.shields.io/badge/platform-Debian%20%7C%20Ubuntu-E95420?logo=debian&logoColor=white)
 ![Stack](https://img.shields.io/badge/stack-3proxy%20%7C%20Flask%20%7C%20Caddy-2ea44f)
 
-SOCKS5 代理（3proxy）+ 流量管理面板 的**一键部署包**。任意 Debian/Ubuntu 服务器一条命令装完，带 `3p` 管理命令、Caddy HTTPS 追加式接入、SHA256 哈希校验更新。
+SOCKS5 + HTTP(S) 代理（3proxy 双协议同端口共存）+ 流量管理面板 的**一键部署包**。任意 Debian/Ubuntu 服务器一条命令装完，带 `3p` 管理命令、Caddy HTTPS 追加式接入、SHA256 哈希校验更新。
 
 提取自 AWS Lightsail 新加坡服务器 `13.228.203.217` 的生产环境，已重构为可移植一键部署。
 
 ## 功能
 
 - **一键安装**：预编译 3proxy + Flask 管理面板一步装完，随机生成 SOCKS 账号密码
+- **双协议代理**：同一份配置同时开 SOCKS5（默认 1234）与 HTTP/HTTPS 代理（默认 3128），账号密码共用；面板里分别一键复制两种连接串，流量统计合并计
 - **管理面板**：Basic Auth 登录，管理 SOCKS 用户（增删/启停/改密），按日/月统计流量、在线状态、最近 IP；一键复制用户名/密码/IP/代理连接；深/浅色主题，小机器友好
 - **日志中心**：项目动态（安装/更新/增删改全留痕）、运行日志（journalctl + 连接日志）、整机流量总览；连接日志按 1h/24h/3 日/全部下载
 - **`3p` 管理命令**：装完即可用，菜单式管理（安装/更新/HTTPS/证书/卸载/状态）
@@ -75,8 +76,8 @@ sudo bash install.sh
 ### 安装时会发生什么
 
 1. 下载**预编译 3proxy 静态二进制**（当前仅提供 amd64，约 150KB，SHA256 校验），**不装编译器、不占内存**——512M 小机器无压力；arm64 或下载失败时自动回退源码编译（此时才装编译工具）
-2. 检测 SOCKS5（默认 1234）与面板（默认 18080）端口，**被占用自动顺延**
-3. 生成 `/etc/3proxy/3proxy.cfg` 与 systemd 服务；**自动生成随机初始 SOCKS 账号**（3proxy 配置必须含用户行才能认证，装前会说明原因；账号可随时在面板删除/更换）
+2. 检测 SOCKS5（默认 1234）、HTTP 代理（默认 3128）与面板（默认 18080）端口，**被占用自动顺延**
+3. 生成 `/etc/3proxy/3proxy.cfg` 与 systemd 服务（同时写 `socks -p` 与 `proxy -p` 两行）；**自动生成随机初始账号**（3proxy 配置必须含用户行才能认证，装前会说明原因；账号可随时在面板删除/更换）
 4. 面板建 venv 装 flask+gunicorn，生成 `/etc/3proxy-dashboard.env`（随机 admin 密码）
 5. 注册 `3p` 管理命令，打印连接信息（地址/端口/账号/密码）
 6. **自动配置 Caddy 反代并申请 HTTPS 证书**（零确认直接申请，默认 `3proxy.<IP>.sslip.io` 免 DNS；想用自己域名装完执行 `3p caddy`）
@@ -96,6 +97,12 @@ SOCKS5 连通测试：
 
 ```bash
 curl --socks5 用户名:密码@服务器IP:端口 https://ifconfig.me
+```
+
+HTTP(S) 代理连通测试（同一账号通用）：
+
+```bash
+curl -x http://用户名:密码@服务器IP:HTTP端口 https://ifconfig.me
 ```
 
 ## 3p 管理命令
@@ -195,6 +202,7 @@ sha256sum -c SHA256SUMS        # 在仓库根目录执行，全部 OK 即一致
 | 组件 | 路径 | 端口 |
 |------|------|------|
 | 3proxy SOCKS5 | `/opt/3proxy/bin/3proxy` | `1234`（占用自动顺延） |
+| 3proxy HTTP(S) 代理 | 同上（`proxy -p<端口>`） | `3128`（占用自动顺延） |
 | 管理面板 (Flask+gunicorn) | `/opt/3proxy-dashboard/app.py` | `127.0.0.1:18080`（占用自动顺延） |
 | 3proxy 配置 | `/etc/3proxy/3proxy.cfg` | — |
 | 面板环境变量（含账号） | `/etc/3proxy-dashboard.env` | — |
@@ -207,6 +215,10 @@ sha256sum -c SHA256SUMS        # 在仓库根目录执行，全部 OK 即一致
 **改 admin 密码**：编辑 `/etc/3proxy-dashboard.env` 的 `ADMIN_PASS=`，然后 `3p restart`。
 
 **改 SOCKS 端口**：编辑 `/etc/3proxy/3proxy.cfg` 的 `socks -p端口`，然后 `3p restart`。安装时也支持 `SOCKS_PORT=1080` 预指定。
+
+**改 / 关掉 HTTP 代理**：端口在 `/etc/3proxy/3proxy.cfg` 的 `proxy -p端口`，改完 `3p restart`；不想开就注释掉那一行（面板的 HTTP 复制按钮会自动隐藏）。安装时支持 `HTTP_PORT=8080` 预指定。
+
+**升级后 HTTP 代理没出现**：老配置没有 `proxy` 行，`3p update` 会自动补上（幂等）；不想等升级也可以手动加一行 `proxy -p3128` 再 `3p restart`。
 
 **面板密码忘了**：`cat /etc/3proxy-dashboard.env`。
 

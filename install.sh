@@ -185,6 +185,11 @@ socks_port() {
   grep -oP '^\s*socks\s+-p\K[0-9]+' /etc/3proxy/3proxy.cfg 2>/dev/null | head -n 1
 }
 
+http_port() {
+  # HTTP(S) 代理端口；老配置没有 proxy 行时输出为空，调用处兜底
+  grep -oP '^\s*proxy\s+-p\K[0-9]+' /etc/3proxy/3proxy.cfg 2>/dev/null | head -n 1
+}
+
 socks_creds() {
   # 从 3proxy 配置解析首个用户：user:CL:pass
   grep -oP '^users\s+\K\S+' /etc/3proxy/3proxy.cfg 2>/dev/null | head -n 1
@@ -197,11 +202,12 @@ env_get() {
 print_summary() {
   # 统一汇总：只给真正要用的信息（hy2 同款格式）
   local mode="${1:-all}"
-  local public_ip domain s_port s_creds s_user s_pass a_user a_pass
+  local public_ip domain s_port h_port s_creds s_user s_pass a_user a_pass
   public_ip="$(curl -fsSL --connect-timeout 5 ifconfig.me 2>/dev/null || echo "服务器IP")"
   domain="$(panel_domain)"
   s_port="$(socks_port)"
   s_port="${s_port:-1234}"
+  h_port="$(http_port)"
   s_creds="$(socks_creds)"
   s_user="${s_creds%%:*}"
   s_pass="${s_creds#*CL:}"
@@ -225,7 +231,11 @@ print_summary() {
   if [[ "$mode" != "panel" ]]; then
     echo
     if [[ -n "$s_user" && "$s_user" != "__no_active_users__" ]]; then
-      echo "SOCKS5：${public_ip}:${s_port}"
+      echo "SOCKS5： ${public_ip}:${s_port}"
+      # 用 if 而不是 A && B：set -e 下后者在 h_port 为空时会让整个脚本退出
+      if [[ -n "$h_port" ]]; then
+        echo "HTTP(S)：${public_ip}:${h_port}"
+      fi
       echo "用户名：${s_user}"
       echo "密码：  ${s_pass}"
     else
@@ -239,7 +249,11 @@ print_summary() {
   echo "  3p update       # 更新到最新发布版（Release 轨道，SHA256 校验）"
   echo "  3p cert         # 证书没签下来时重新申请"
   echo
-  echo "云控制台防火墙请放行：TCP 80、TCP $(https_port)、TCP ${s_port}"
+  local hint="TCP 80、TCP $(https_port)、TCP ${s_port}"
+  if [[ -n "$h_port" ]]; then
+    hint="${hint}、TCP ${h_port}"
+  fi
+  echo "云控制台防火墙请放行：${hint}"
   echo "============================================================"
 }
 
@@ -270,21 +284,23 @@ log_activity() {
 }
 
 show_ports() {
-  local s_port hport
+  local s_port hport p_port
   s_port="$(socks_port)"
   s_port="${s_port:-1234}"
   hport="$(https_port)"
+  p_port="$(http_port)"
+  # 端口清单：面板/HTTPS + SOCKS + HTTP 代理（老配置没有 proxy 行就不放行多余端口）
+  local ports=(80 "$hport" "$s_port")
+  if [[ -n "$p_port" ]]; then
+    ports+=("$p_port")
+  fi
   if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
-    ufw allow 80/tcp >/dev/null 2>&1
-    ufw allow "${hport}/tcp" >/dev/null 2>&1
-    ufw allow "${s_port}/tcp" >/dev/null 2>&1
-    ok "本机 ufw 已自动放行 80/${hport}/${s_port}（云安全组仍需控制台操作）"
+    for p in "${ports[@]}"; do ufw allow "${p}/tcp" >/dev/null 2>&1; done
+    ok "本机 ufw 已自动放行 ${ports[*]}（云安全组仍需控制台操作）"
   elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
-    firewall-cmd --permanent --add-port=80/tcp >/dev/null 2>&1
-    firewall-cmd --permanent --add-port="${hport}/tcp" >/dev/null 2>&1
-    firewall-cmd --permanent --add-port="${s_port}/tcp" >/dev/null 2>&1
+    for p in "${ports[@]}"; do firewall-cmd --permanent --add-port="${p}/tcp" >/dev/null 2>&1; done
     firewall-cmd --reload >/dev/null 2>&1
-    ok "本机 firewalld 已自动放行 80/${hport}/${s_port}（云安全组仍需控制台操作）"
+    ok "本机 firewalld 已自动放行 ${ports[*]}（云安全组仍需控制台操作）"
   fi
 }
 
@@ -363,9 +379,8 @@ do_update() {
   PKG_DIR="" # 强制从仓库重新拉取最新文件
   prepare_package
   UPDATE_MODE=1 bash "$PKG_DIR/install/install-dashboard.sh"
-  if [[ ! -x /opt/3proxy/bin/3proxy ]]; then
-    UPDATE_MODE=1 bash "$PKG_DIR/install/install-3proxy.sh"
-  fi
+  # 二进制已装好也要跑一遍：脚本内部会为老配置补 proxy 行（幂等，已有则不动）
+  UPDATE_MODE=1 bash "$PKG_DIR/install/install-3proxy.sh"
   install_cli
   save_update_hash
   log_activity "系统 更新 ${sums_old:0:8} → ${sums_new:0:8}${commit:+（${REF}@${commit}）}"
@@ -540,10 +555,11 @@ do_uninstall() {
 }
 
 do_status() {
-  local domain s_port port a_user a_pass s_creds s_user s_pass
+  local domain s_port h_port port a_user a_pass s_creds s_user s_pass
   domain="$(panel_domain)"
   s_port="$(socks_port)"
   s_port="${s_port:-1234}"
+  h_port="$(http_port)"
   port="$(panel_port)"
   port="${port:-18080}"
   a_user="$(env_get ADMIN_USER)"
@@ -573,8 +589,15 @@ do_status() {
     echo "面板密码：${a_pass}"
   fi
   if [[ -n "$s_user" && "$s_user" != "__no_active_users__" ]]; then
+    local pub_ip
+    pub_ip="$(curl -fsSL --connect-timeout 5 ifconfig.me 2>/dev/null || echo 服务器IP)"
     echo
-    echo "SOCKS5：$(curl -fsSL --connect-timeout 5 ifconfig.me 2>/dev/null || echo 服务器IP):${s_port}"
+    echo "SOCKS5： ${pub_ip}:${s_port}"
+    if [[ -n "$h_port" ]]; then
+      echo "HTTP(S)：${pub_ip}:${h_port}"
+    else
+      echo "HTTP(S)：未启用（3p update 后自动补上端口，或手动加 proxy -p3128 到 /etc/3proxy/3proxy.cfg）"
+    fi
     echo "用户名：${s_user}"
     echo "密码：  ${s_pass}"
   else
@@ -582,7 +605,11 @@ do_status() {
     echo "SOCKS5：未创建初始用户（在面板创建用户后即可使用）"
   fi
   echo
-  echo "云控制台防火墙请放行：TCP 80、TCP $(https_port)、TCP ${s_port}"
+  local hint="TCP 80、TCP $(https_port)、TCP ${s_port}"
+  if [[ -n "$h_port" ]]; then
+    hint="${hint}、TCP ${h_port}"
+  fi
+  echo "云控制台防火墙请放行：${hint}"
   echo "============================================================"
 }
 
