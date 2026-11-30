@@ -19,6 +19,13 @@ for f in \
   echo "$sum *$f" >>"$out"
 done
 
+# 字体是 woff2 二进制，按原样计算，不做行尾归一化
+for f in assets/fonts/*.woff2; do
+  [ -f "$f" ] || continue
+  sum="$(sha256sum "$f" | awk '{print $1}')"
+  echo "$sum *$f" >>"$out"
+done
+
 # 二进制按原样计算，不做归一化
 sum="$(sha256sum bin/3proxy-linux-amd64.gz | awk '{print $1}')"
 echo "$sum *bin/3proxy-linux-amd64.gz" >>"$out"

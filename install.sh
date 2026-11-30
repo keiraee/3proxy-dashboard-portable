@@ -77,7 +77,7 @@ prepare_package() {
   # curl|bash 单行拉起：无本地包时从仓库下载
   warn "未找到完整安装包，从仓库下载组件..."
   PKG_DIR="$(mktemp -d)/pkg"
-  mkdir -p "$PKG_DIR/app" "$PKG_DIR/install"
+  mkdir -p "$PKG_DIR/app" "$PKG_DIR/install" "$PKG_DIR/assets/fonts"
   local f
   for f in \
     SHA256SUMS \
@@ -86,7 +86,11 @@ prepare_package() {
     install/install-3proxy.sh \
     install/install-dashboard.sh \
     install/3proxy.service \
-    install/3proxy-dashboard.service; do
+    install/3proxy-dashboard.service \
+    assets/fonts/inter-400.woff2 \
+    assets/fonts/inter-600.woff2 \
+    assets/fonts/jetbrains-mono-400.woff2 \
+    assets/fonts/jetbrains-mono-700.woff2; do
     fetch "$REPO_RAW/$f" "$PKG_DIR/$f" || { err "下载 $f 失败，请检查 REPO_RAW"; exit 1; }
   done
   # 哈希校验：确保下载的每个文件与仓库发布一致（损坏/篡改直接拒绝）

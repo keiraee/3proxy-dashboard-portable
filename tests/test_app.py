@@ -38,6 +38,9 @@ def load_app(tmp, tz_name="Asia/Shanghai"):
                       f'LOG_PATH = Path(r"{tmp / "access.log"}")')
     src = src.replace('PROXY_CONFIG = Path("/etc/3proxy/3proxy.cfg")',
                       f'PROXY_CONFIG = Path(r"{tmp / "3proxy.cfg"}")')
+    # 字体目录指向仓库里真实存在的那份，字体路由才有东西可发
+    src = src.replace('FONT_DIR = APP_DIR / "fonts"',
+                      f'FONT_DIR = Path(r"{REPO_ROOT / "assets" / "fonts"}")')
 
     module = types.ModuleType("app_under_test")
     module.__dict__["__name__"] = "app_under_test"
@@ -206,6 +209,61 @@ class TestConfigRebuild(AppTestCase):
         # users 行仍然只有一条，且出现在服务行之前
         self.assertEqual(1, config.count("users "))
         self.assertLess(config.index("users "), config.index("socks "))
+
+
+class TestFontsAndCharts(AppTestCase):
+    def test_font_route_serves_woff2(self):
+        """字体必须真的能取到：取不到会静默回退系统字体，肉眼几乎看不出来。"""
+        client = self.mod.app.test_client()
+        resp = client.get("/fonts/inter-400.woff2", headers=self.auth)
+        self.assertEqual(200, resp.status_code)
+        self.assertEqual("font/woff2", resp.mimetype)
+        self.assertTrue(resp.data[:4] == b"wOF2", "返回的必须是 woff2 文件")
+        # 白名单之外的名字一律 404，避免变成任意文件读取
+        self.assertEqual(404, client.get("/fonts/../app.py", headers=self.auth).status_code)
+        self.assertEqual(404, client.get("/fonts/nope.woff2", headers=self.auth).status_code)
+
+    def test_base_style_points_at_font_route(self):
+        """样式表里的字体地址要和路由一致（子路径部署时写死 /fonts 会 404）。"""
+        with self.mod.app.test_request_context("/"):
+            style = self.mod.base_style()
+        self.assertIn("/fonts/inter-400.woff2", style)
+        self.assertNotIn("__FONT_BASE__", style)
+
+    def test_detail_heatmap_has_one_peak(self):
+        """热力图的峰值描边只能有一个，否则一眼看过去全是最高点。"""
+        base = int(datetime.now(self.mod.TZ).timestamp()) - 3600
+        with self.mod.db_connection() as conn:
+            conn.execute("INSERT OR IGNORE INTO users(username,password,enabled,created_at)"
+                         " VALUES('alice','pw',1,?)", (base,))
+            for i in range(6):
+                conn.execute(
+                    "INSERT INTO traffic(event_key,ts,username,client_ip,target,"
+                    " download,upload,host) VALUES(?,?,'alice','1.2.3.4','t:443',?,1,'h')",
+                    (f"heat-{i}", base + i * 600, 1000 * (i + 1)))
+        body = self.mod.app.test_client().get(
+            "/users/alice", headers=self.auth).data.decode()
+        self.assertEqual(168, body.count('class="heat-cell'),
+                         "热力图应有 7×24 个格子")
+        self.assertEqual(1, body.count(" peak\""), "峰值描边只能有一个")
+        self.assertIn('class="trend-svg"', body)
+        self.assertIn('class="mix-svg"', body)
+
+    def test_day_labels_do_not_crowd(self):
+        """按日用量 30 列只标最忙那天的数值，否则标签会全部叠在一起。"""
+        base = int(datetime.now(self.mod.TZ).timestamp())
+        with self.mod.db_connection() as conn:
+            conn.execute("INSERT OR IGNORE INTO users(username,password,enabled,created_at)"
+                         " VALUES('alice','pw',1,?)", (base,))
+            conn.execute(
+                "INSERT INTO traffic(event_key,ts,username,client_ip,target,"
+                " download,upload,host) VALUES('d1',?,'alice','1.1.1.1','t:443',5000,10,'h')",
+                (base,))
+        body = self.mod.app.test_client().get(
+            "/users/alice", headers=self.auth).data.decode()
+        amounts = [a for a in body.split('<span class="amt">')[1:]
+                   if a.split("</span>")[0].strip()]
+        self.assertLessEqual(len(amounts), 1)
 
 
 class TestSocksPort(AppTestCase):

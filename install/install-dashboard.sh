@@ -65,6 +65,21 @@ python3 -m venv "$APP_DIR/venv"
 "$APP_DIR/venv/bin/pip" install --upgrade pip >/dev/null
 "$APP_DIR/venv/bin/pip" install flask gunicorn >/dev/null
 
+# 自托管字体：面板样式表按 /fonts/<name> 取，装不上只是回退系统字体，
+# 所以缺文件不算失败，只提醒一句。
+if [[ -d "$PKG_DIR/assets/fonts" ]]; then
+  mkdir -p "$APP_DIR/fonts"
+  cp "$PKG_DIR/assets/fonts/"*.woff2 "$APP_DIR/fonts/" 2>/dev/null || true
+  FONT_COUNT="$(ls -1 "$APP_DIR/fonts"/*.woff2 2>/dev/null | wc -l)"
+  if [[ "$FONT_COUNT" -gt 0 ]]; then
+    echo "面板字体已安装（${FONT_COUNT} 个 woff2）"
+  else
+    echo "提示：字体文件缺失，面板会回退到系统字体"
+  fi
+else
+  echo "提示：未找到 assets/fonts，面板会回退到系统字体"
+fi
+
 cp "$SERVICE_SRC" "$SERVICE_DST"
 sed -i "s/127\.0\.0\.1:[0-9]*/127.0.0.1:${DASH_PORT}/" "$SERVICE_DST"
 systemctl daemon-reload
