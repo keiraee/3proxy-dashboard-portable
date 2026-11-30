@@ -7,12 +7,13 @@
 运行： python -m unittest discover -s tests -v
 """
 import base64
+import re
 import os
 import shutil
 import tempfile
 import types
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -264,6 +265,53 @@ class TestFontsAndCharts(AppTestCase):
         amounts = [a for a in body.split('<span class="amt">')[1:]
                    if a.split("</span>")[0].strip()]
         self.assertLessEqual(len(amounts), 1)
+
+
+class TestProgressBars(AppTestCase):
+    def _bar(self, body, label):
+        """从渲染结果里抠出某个卡片进度条的宽度百分比。"""
+        chunk = body.split(label)[1] if label in body else ""
+        m = re.search(r'<i style="width:(\d+)%"', chunk)
+        return int(m.group(1)) if m else None
+
+    def test_month_bar_is_not_a_constant_100(self):
+        """本月流量条不能写死 100%：那是装饰，看不出「这个月还剩多久」。"""
+        base = int(datetime.now(self.mod.TZ).timestamp())
+        with self.mod.db_connection() as conn:
+            conn.execute("INSERT OR IGNORE INTO users(username,password,enabled,created_at)"
+                         " VALUES('monthuser','pw',1,?)", (base,))
+            conn.execute(
+                "INSERT INTO traffic(event_key,ts,username,client_ip,target,"
+                " download,upload,host) VALUES('mb',?,'monthuser','1.1.1.1','t:443',5000,10,'h')",
+                (base,))
+        body = self.mod.app.test_client().get("/", headers=self.auth).data.decode()
+        now = datetime.now(self.mod.TZ)
+        days = ((now.replace(day=28) + timedelta(days=4)).replace(day=1)
+                - timedelta(days=1)).day
+        expected = round(now.day / days * 100)
+        self.assertEqual(expected, self._bar(body, "本月流量"))
+
+    def test_peak_bar_reflects_concentration(self):
+        """峰值条的分母不能是峰值自己：否则永远是 100%。
+
+        用独立用户：AppTestCase 的 fixture 会往 alice 里塞流量，
+        混进去分母就不是我们算的那个数了。
+        """
+        base = int(datetime.now(self.mod.TZ).timestamp()) - 3600
+        with self.mod.db_connection() as conn:
+            conn.execute("INSERT OR IGNORE INTO users(username,password,enabled,created_at)"
+                         " VALUES('peakuser','pw',1,?)", (base,))
+            # 两条记录放进两个不同的小时，合计 1000，最大那条 900
+            for i, amount in enumerate((900, 100)):
+                conn.execute(
+                    "INSERT INTO traffic(event_key,ts,username,client_ip,target,"
+                    " download,upload,host) VALUES(?,?,'peakuser','1.1.1.1','t:443',?,0,'h')",
+                    (f"pk-{i}", base + i * 3600, amount))
+        body = self.mod.app.test_client().get(
+            "/users/peakuser", headers=self.auth).data.decode()
+        pct = self._bar(body, "峰值时段")
+        # 900 / 1000 = 90%；100 说明分母取成了峰值本身
+        self.assertEqual(90, pct)
 
 
 class TestSocksPort(AppTestCase):

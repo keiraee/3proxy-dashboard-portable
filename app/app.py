@@ -1073,14 +1073,21 @@ def index():
     total_month = sum(row["month_total"] for row in rows)
     online_count = sum(1 for row in rows if row["online"])
 
-    # 卡片里的进度条只是「相对今天自己」的视觉参照，不代表配额。
-    # 分母取本日总量 / 本月总量，两者都为 0 时留空条。
+    # 卡片里的进度条都是「相对参照」，不是配额。
     user_total = len(rows)
     enabled_total = sum(1 for row in rows if row["enabled"])
     user_bar = round(enabled_total / user_total * 100) if user_total else 0
     online_bar = round(online_count / user_total * 100) if user_total else 0
-    today_bar = round(total_today / total_month * 100) if total_month else (100 if total_today else 0)
-    month_bar = 100 if total_month else 0
+    today_bar = round(total_today / total_month * 100) if total_month else 0
+    # 本月流量条的参照是「本月已过时间」：只在月中有意义，
+    # 写死 100% 就是纯装饰，看不出「这个月还剩多久」。
+    now_local = datetime.now(TZ)
+    days_in_month = (
+        (now_local.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+    ).day
+    month_day = now_local.day
+    month_days = days_in_month
+    month_bar = round(month_day / days_in_month * 100) if total_month else 0
 
     template = """
 <!doctype html>
@@ -1124,7 +1131,7 @@ def index():
     <div class="metric">
         <div class="label"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-server"/></svg>本月流量</div>
         <div class="value">{{ total_month|bytes }}</div>
-        <div class="extra">时区 {{ timezone }}</div>
+        <div class="extra">时间进度 {{ month_bar }}%（{{ month_day }}/{{ month_days }} 日） · {{ timezone }}</div>
         <div class="bar"><i style="width:{{ month_bar }}%"></i></div>
     </div>
 </div>
@@ -1254,6 +1261,8 @@ def index():
         online_bar=online_bar,
         today_bar=today_bar,
         month_bar=month_bar,
+        month_day=month_day,
+        month_days=month_days,
         total_today=total_today,
         total_month=total_month,
         proxy_host=proxy_host,
@@ -2527,9 +2536,12 @@ def user_detail(username):
         down_share = up_share = 0
     # 今天的量占本月多少：只是相对参照，不是配额
     today_bar = round(today_total / month_total * 100) if month_total else 0
+    # 峰值时段条的参照必须是「别的时段」，不能拿峰值除以峰值：
+    # 除数写成 max(hours) 时分子分母同一个数，条永远是满的（纯装饰）。
+    # 改成「最忙那小时占近 30 天总量的比例」，一眼能看出流量集中度。
+    thirty_total = sum(hour["total"] for hour in hours)
     peak_pct = (
-        round(peak_hour["total"] / max((h["total"] for h in hours), default=1) * 100)
-        if peak_hour["total"] else 0
+        round(peak_hour["total"] / thirty_total * 100) if thirty_total else 0
     )
     now_ts = int(now_dt.timestamp())
 
@@ -2742,7 +2754,7 @@ def user_detail(username):
     <div class="metric">
         <div class="label"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-users"/></svg>峰值时段</div>
         <div class="value mono">{{ "%02d:00"|format(peak_hour.hour) }}</div>
-        <div class="extra">{% if peak_hour.total %}近 30 天最忙小时 · {{ peak_hour.total|bytes }}{% else %}近 30 天暂无流量{% endif %}</div>
+        <div class="extra">{% if peak_hour.total %}最忙小时占近 30 天 {{ peak_pct }}% · {{ peak_hour.total|bytes }}{% else %}近 30 天暂无流量{% endif %}</div>
         <div class="bar"><i style="width:{{ peak_pct }}%"></i></div>
     </div>
 </div>
