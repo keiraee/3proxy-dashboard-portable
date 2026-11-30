@@ -31,7 +31,7 @@ SOCKS5 + HTTP(S) 代理（3proxy 双协议同端口共存）+ 流量管理面板
 
 ## 一键安装
 
-**安装以发版为准**：安装与升级都跟随 [Releases](https://github.com/keiraee/3proxy-dashboard-portable/releases) 最新发布版（如 `v1.0.2`），不跟开发分支；所有组件下载后逐文件 SHA256 校验，损坏/篡改直接拒绝。
+**安装以发版为准**：安装与升级都跟随 [Releases](https://github.com/keiraee/3proxy-dashboard-portable/releases) 最新发布版（如 `v1.1.0`），不跟开发分支；所有组件下载后逐文件 SHA256 校验，损坏/篡改直接拒绝。
 
 ### 方式一：单行拉起（推荐，服务器上直接执行）
 
@@ -50,16 +50,16 @@ bash <(curl -fsSL https://github.com/keiraee/3proxy-dashboard-portable/releases/
 bash <(curl -fsSL https://github.com/keiraee/3proxy-dashboard-portable/releases/latest/download/install.sh) install
 ```
 
-锁版本安装（以 `v1.0.2` 为例，版本号看 [Releases](https://github.com/keiraee/3proxy-dashboard-portable/releases)）：
+锁版本安装（以 `v1.1.0` 为例，版本号看 [Releases](https://github.com/keiraee/3proxy-dashboard-portable/releases)）：
 
 ```bash
-REPO_REF=v1.0.2 bash <(curl -fsSL https://github.com/keiraee/3proxy-dashboard-portable/releases/latest/download/install.sh) install
+REPO_REF=v1.1.0 bash <(curl -fsSL https://github.com/keiraee/3proxy-dashboard-portable/releases/latest/download/install.sh) install
 ```
 
 ### 方式二：克隆后安装
 
 ```bash
-git clone --branch v1.0.2 --depth 1 https://github.com/keiraee/3proxy-dashboard-portable
+git clone --branch v1.1.0 --depth 1 https://github.com/keiraee/3proxy-dashboard-portable
 cd 3proxy-dashboard-portable
 sudo bash install.sh
 ```
@@ -153,6 +153,26 @@ curl -x http://用户名:密码@服务器IP:HTTP端口 https://ifconfig.me
 
 可反复重试。日志持续观察：`journalctl -u caddy -f`。
 
+## 更新日志
+
+### v1.1.0
+
+**新增 HTTP(S) 代理**：与 SOCKS5 同一实例共存，共用同一批账号。
+
+- 配置里同时开 `socks -p1234` 与 `proxy -p3128`，同一份 `users` 认证
+- 明文 HTTP 与 HTTPS CONNECT 隧道都走这一个端口，不需要证书
+- 面板里每个用户可分别复制「SOCKS5 连接」和「HTTP 连接」
+- `HTTP_PORT` 可预指定；端口被占用自动顺延，且避开 SOCKS 端口
+- **老配置升级**：`3p update` 检测到没有 `proxy` 行会自动补上（备份原文件、幂等）
+- 流量统计无需改动：HTTP 请求日志格式与 SOCKS 一致，自动进同一张表
+
+**面板整体重做**（视觉对齐 HY2 AIO）：
+
+- 自托管 Inter + JetBrains Mono 字体（同源分发，不依赖 Google Fonts，中文回退系统字体）
+- 基准字号 13.5px → 15px
+- 单用户流量分析台：时段热力（7 天×24 小时）、作息曲线、上下行双轴增量趋势、
+  站点构成环形图、客户端卡片、白天/夜间与工作日/周末对比
+
 ## 升级
 
 ```bash
@@ -166,7 +186,7 @@ curl -x http://用户名:密码@服务器IP:HTTP端口 https://ifconfig.me
 - **哈希一致**：日志打印「上次哈希 / 本次哈希」后直接跳过，不重装不重启
 - **哈希变化**：下载组件 → 逐文件 SHA256 校验 → 落地重启，日志标明变化前后的哈希
 
-首次安装即记录基准哈希。锁定/切换版本：`UPDATE_REF=vX.Y.Z` 写入 `/etc/3proxy-dashboard.env`（或临时 `REPO_REF=v1.0.2 3p update`）；想跟开发版把值改成 `main`（哈希行附带提交短号 `main@abc1234`）。
+首次安装即记录基准哈希。锁定/切换版本：`UPDATE_REF=vX.Y.Z` 写入 `/etc/3proxy-dashboard.env`（或临时 `REPO_REF=v1.1.0 3p update`）；想跟开发版把值改成 `main`（哈希行附带提交短号 `main@abc1234`）。
 
 ### 哈希机制（每次更新必须带）
 
