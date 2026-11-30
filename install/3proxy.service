@@ -1,6 +1,6 @@
 # /etc/systemd/system/3proxy.service
 [Unit]
-Description=3proxy SOCKS5 Proxy
+Description=3proxy Proxy (SOCKS5 + HTTP)
 After=network.target
 
 [Service]

@@ -616,7 +616,7 @@ do_status() {
 menu() {
   print_banner
   echo " 1. 一键安装（3proxy + 管理面板）"
-  echo " 2. 仅安装 3proxy（SOCKS5）"
+  echo " 2. 仅安装 3proxy（SOCKS5 + HTTP）"
   echo " 3. 仅安装管理面板"
   echo " 4. 更新（哈希对比，一致自动跳过）"
   echo " 5. 配置 Caddy 反代（追加式，自动申请 HTTPS）"

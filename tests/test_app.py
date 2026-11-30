@@ -180,6 +180,34 @@ class TestAuthAndCsrf(AppTestCase):
         self.assertNotIn("users old:CL:pw", config)
 
 
+class TestConfigRebuild(AppTestCase):
+    def test_rebuild_keeps_proxy_line(self):
+        """回归：面板增删用户会重写配置，proxy 行和它的端口必须原样保留。
+
+        rebuild_users_config 只在 socks 行前插入 users 行后整体重写；
+        一旦哪里误删了 proxy 行，HTTP 代理就会静默消失。
+        """
+        self.mod.PROXY_CONFIG.write_text(
+            "auth strong\nusers old:CL:pw\nsocks -p1080\nproxy -p3128\nflush\n",
+            encoding="utf-8")
+        self.mod.restart_3proxy = lambda: None
+
+        client = self.mod.app.test_client()
+        response = client.post("/users/add", headers=self.auth,
+                               data={"username": "newbie", "password": "secret1",
+                                     "csrf_token": CSRF})
+        self.assertIn(response.status_code, (302, 303))
+
+        config = self.mod.PROXY_CONFIG.read_text(encoding="utf-8")
+        self.assertIn("proxy -p3128", config)
+        self.assertEqual("3128", self.mod.http_proxy_port())
+        self.assertEqual("1080", self.mod.socks_port())
+        self.assertIn("newbie:CL:secret1", config)
+        # users 行仍然只有一条，且出现在服务行之前
+        self.assertEqual(1, config.count("users "))
+        self.assertLess(config.index("users "), config.index("socks "))
+
+
 class TestSocksPort(AppTestCase):
     def test_commented_socks_line_is_ignored(self):
         """回归：注释掉的 socks 行不能被当成实际端口（复制代理连接会指向错误端口）。"""
